@@ -3,6 +3,75 @@
 All notable changes to ReconForge, newest first, in
 [Keep a Changelog](https://keepachangelog.com/) format.
 
+## [Unreleased]
+
+### Added
+- **An event store under every scan.** Results now land in a SQLite database
+  (`~/.local/share/reconforge/reconforge.db`, `%LOCALAPPDATA%\reconforge\`
+  on Windows) as typed events with provenance: which module found a host,
+  from which parent, first and last seen. The same host found by three
+  modules is one event with three observations, not three loose strings.
+- **Scope files and named presets.** `--scope scope.yaml` fixes the roots and
+  a blacklist that always wins, and assigns every event a scope distance.
+  `--preset` stacks YAML scan configurations (`passive`, `subdomain-enum`,
+  `web`, `active`, `deep`, `monitor`); your own go in
+  `~/.config/reconforge/presets/` and override by name.
+- **A Unix-shaped CLI.** Targets can arrive on stdin, events stream out with
+  `--jsonl`, and piping the output switches the banner and progress off
+  automatically. `reconforge doctor` and `reconforge tools check` report
+  which external binaries are present and how to install the rest.
+  `history` and `diff` read the store: `diff` separates what is new from
+  what merely came back. Shell completions come from
+  `reconforge completions bash|zsh|fish`.
+- **A local web console.** `reconforge web` starts a token-guarded server on
+  loopback and opens the browser. Scans run as background jobs with live
+  streaming, cancellation, and the store behind Results-ready history.
+  Install it with `pipx install "reconforge[web]"`. Keys set through the
+  web UI are write-only: the API returns configured/not-set, never values.
+
+## [0.2.2] - 2026-10-17
+
+Three themes now, plus the machinery that swaps them. This release also fixes a
+toolbar that had stopped fitting its own contents.
+
+### Added
+- **Three color themes, chosen from a new THEME dropdown in the toolbar.**
+  MATRIX is the phosphor-green terminal that shipped in 0.2.0. MODERN drops the
+  terminal framing for rounded corners and a sans-serif face, so it reads like
+  a current desktop app. PIXEL goes the other way: a 90s pixel-art palette of
+  hot magenta, cyan and arcade yellow on deep purple, with hard square edges.
+  Themes carry a font family and a corner radius alongside their colors, so
+  every surface, border and label follows the active one. Switching mid-scan
+  leaves the scan running.
+- Themes are a flat dictionary keyed by name. A fourth one is a new entry in
+  that table, not a code change.
+
+### Fixed
+- **[ API KEYS ] and [ SCAN ] had disappeared from the toolbar.** The two
+  vertical rules in the header were declared as one-pixel-tall hairlines, then
+  stretched to fill the row vertically, which left each of them free to claim
+  hundreds of pixels of width. Between them they took the room the buttons
+  needed and pushed them off the left edge, where Tk reported them as unmapped.
+  The rules are now pinned to one pixel whichever way they run, and the action
+  buttons claim their space before the rest of the header is laid out.
+- **Switching themes crashed the app.** Tk's Canvas class shadows the
+  widget-level `lower()` method with its own item-stacking version, so hiding
+  the scanline layer behind the interface raised a TclError and killed the
+  window. The layer now goes through the correct Tk entry point.
+- **The THEME dropdown could name the wrong theme.** `switch_theme()` repainted
+  everything but never touched the control, so switching from code left it
+  naming the previous theme.
+- **Fonts and corner radius were ignored until you restarted.** Both are fixed
+  when a widget is built, and only colors were reapplied on a switch, so MODERN
+  came up square and monospaced. The whole widget tree is revisited now.
+- **AI gave up after the first provider.** The [ ASK ] button and the automatic
+  post-scan analysis each pinned a single provider, so a missing or rejected
+  OpenAI key stopped the request even when a Gemini key was configured. Every
+  call now walks the providers that have a key, moving to the next one when the
+  current answer is refused or unreachable, and errors out only once all of them
+  have been tried. The AI bar's dropdown now opens on "auto" as well; it used to
+  read back "openai" whether or not you held that key.
+
 ## [0.2.1] - 2026-10-13
 
 Fixes and polish. v0.2.0 shipped a progress bar that silently never rendered;

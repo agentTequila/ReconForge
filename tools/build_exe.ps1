@@ -17,7 +17,14 @@ Write-Host "[build] installing pyinstaller"
 
 foreach ($spec in "packaging\reconforge-gui.spec", "packaging\reconforge-cli.spec") {
     Write-Host "[build] $spec"
+    # PyInstaller logs to stderr. Windows PowerShell 5.1 turns a native
+    # command's stderr into a terminating error while $ErrorActionPreference
+    # is "Stop", which killed the build right after it printed its first
+    # INFO line. Step the preference down for the call and judge the run by
+    # its exit code, which is the reliable signal.
+    $ErrorActionPreference = "Continue"
     & $py -m PyInstaller --noconfirm --clean $spec
+    $ErrorActionPreference = "Stop"
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed for $spec" }
 }
 
@@ -28,8 +35,12 @@ if (-not (Test-Path $cli)) { throw "CLI exe missing after build" }
 
 $guiRel = "ReconForge-v$version-win64.exe"
 $cliRel = "reconforge-cli-v$version-win64.exe"
-Move-Item -Force $gui (Join-Path $root "dist\$guiRel")
-Move-Item -Force $cli (Join-Path $root "dist\$cliRel")
+# Move-Item -Force still refuses to overwrite an existing destination on
+# Windows PowerShell 5.1, so clear the target before renaming into it.
+Remove-Item -Force (Join-Path $root "dist\$guiRel"), (Join-Path $root "dist\$cliRel") `
+    -ErrorAction SilentlyContinue
+Move-Item $gui (Join-Path $root "dist\$guiRel")
+Move-Item $cli (Join-Path $root "dist\$cliRel")
 
 $lines = foreach ($name in @($guiRel, $cliRel)) {
     $hash = (Get-FileHash (Join-Path $root "dist\$name") -Algorithm SHA256).Hash.ToLower()

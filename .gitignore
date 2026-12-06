@@ -28,8 +28,12 @@ Thumbs.db
 Desktop.ini
 .DS_Store
 
+# Planning/execution scratch space
+.superpowers/
+
 # Legacy POC materials (not part of the public repo)
 Advanced OSINT Reconnaissance Tool*.pdf
 POC.docx
+ReconForge-POC.docx
 osint_recon.py
 requirements.txt
