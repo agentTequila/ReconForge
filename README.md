@@ -25,10 +25,14 @@
 
 ## Why ReconForge?
 
-- **One engine, two frontends.** `reconforge` is the CLI: Linux-first, rich
-  tables, a real startup banner. `reconforge-gui` is the Windows-first
-  CustomTkinter app. Both run on Windows, Linux, and macOS and share the same
-  scan logic, so a target comes back the same either way.
+- **One engine, three frontends, Linux first.** `reconforge` is the CLI: rich
+  tables, a real startup banner, and when its stdout is piped it behaves like
+  a Unix tool (no banner, `--jsonl` events, exit codes that mean something).
+  `reconforge web` serves a local browser console for people who would
+  rather watch a scan than read a terminal. The older CustomTkinter GUI
+  still runs and will be retired once the web console covers it. All three
+  share the same scan logic and the same event store, on Windows, Linux,
+  and macOS, so a target comes back the same whichever way you asked.
 - **Passive profile out of the box.** Active modules (ports, directories, SMTP)
   stay behind an explicit flag and a confirmation prompt.
 - **It shows its work.** A progress bar and flavor text ("sifting through
@@ -68,18 +72,43 @@ pip install -e .
 ```bash
 reconforge                       # banner: version, API keys, capabilities
 reconforge scan example.com      # passive domain scan -> JSON/MD/HTML/txt reports
+reconforge scan example.com --preset subdomain-enum
 reconforge scan user@example.com
 reconforge scan "+441234567890"
 reconforge scan "Jane Doe"       # person OSINT link pack
 reconforge scan octocat --type username   # 64+ platform account sweep
 reconforge scan 8.8.8.8          # IP: RDAP, geo, rDNS, intel links
 
+cat targets.txt | reconforge scan --preset passive --jsonl | jq -r '.data'
+reconforge diff example.com      # what is new since the previous finished scan
+reconforge doctor                # which external tools are installed, and how to get the rest
+
 reconforge --help                # all options
 reconforge modules               # list every module, profile, key requirement
 reconforge platforms             # every platform/source ReconForge touches
 ```
 
-**GUI (Windows-first):**
+Two habits worth picking up early. Scope first, then scan: write the roots
+you are allowed to touch in a small YAML file and pass `--scope` — the
+blacklist in that file always wins, even over a root, and anything outside
+scope is kept out of the report. Second, diff every morning rather than
+re-reading yesterday's output: `reconforge diff example.com` answers with
+only what changed, split into new, returning, and gone.
+
+**Web console:**
+
+```bash
+pipx install "reconforge[web]"   # or: pip install ".[web]" from a checkout
+reconforge web                   # token-guarded local server, browser opens
+```
+
+Scans run as background jobs in that terminal process. The page streams
+module progress live, cancel works between modules, and everything lands in
+the same event store the CLI reads — so a scan launched from the browser
+shows up in `reconforge history` a second later. Ctrl+C in the terminal
+stops the server.
+
+**Desktop GUI (legacy):**
 
 ```bash
 reconforge-gui
@@ -149,6 +178,13 @@ Every scan writes `reconforge_output/<target>_<timestamp>/`:
 - `report.html` — self-contained dark-theme report, safe to share
 - `summary.txt` — short digest
 
+Underneath the folders sits a SQLite event store at
+`~/.local/share/reconforge/reconforge.db` (`%LOCALAPPDATA%\reconforge\` on
+Windows; override with `--db`). Every typed event from every scan — DNS
+names, IPs, emails, URLs, ports — is deduplicated there with its provenance,
+which is what `history` and `diff` read. Delete the file and the history
+goes with it; the scan folders stay untouched.
+
 ## Downloads (Windows)
 
 Portable builds ship on the
@@ -175,14 +211,16 @@ powershell -ExecutionPolicy Bypass -File tools/build_exe.ps1
 
 ```
 reconforge/
-├── core/          # engine, module registry, .apikeys config, cache, rate-limit
+├── core/          # engine, module registry, .apikeys config, cache, rate-limit,
+│                  # typed events, SQLite store, scope policy, presets, tool registry
 ├── modules/       # domain · email · phone · person · username · ip · publicdata
 ├── integrations/  # Shodan, VirusTotal, HIBP, Hunter, EmailRep, NumVerify
 ├── ai/            # BYOK providers + summarize/correlate/ask/suggest
 ├── reporting/     # JSON, Markdown, HTML, summary writers
+├── web/           # local web console: FastAPI app, background jobs, static UI
 ├── cli.py         # click + rich frontend
-├── gui.py         # CustomTkinter frontend
-└── data/          # platforms.json - community-editable coverage list
+├── gui.py         # CustomTkinter frontend (legacy; web console replaces it)
+└── data/          # platforms.json + presets/*.yml
 ```
 
 Modules register with a decorator and return `(data, findings)`. The engine

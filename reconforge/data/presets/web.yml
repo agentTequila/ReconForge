@@ -1,0 +1,4 @@
+name: web
+description: Web-surface analysis of live hosts. Active — needs authorization.
+profile: active
+modules: [domain.technologies, domain.security_headers, domain.robots, domain.http_methods, domain.directories]

@@ -24,6 +24,10 @@ class ProviderSpec:
     label: str
 
 
+# "auto" is the sentinel the frontends send when the user has not pinned a
+# provider: try whatever key they actually have, in registry order.
+AUTO = "auto"
+
 PROVIDERS: dict[str, ProviderSpec] = {
     "openai": ProviderSpec("openai", "OPENAI_API_KEY", "https://api.openai.com/v1",
                            "gpt-4o-mini", "openai", "OpenAI"),
@@ -45,22 +49,71 @@ PROVIDERS: dict[str, ProviderSpec] = {
 }
 
 
-def resolve_provider(name: str | None, ctx: ScanContext) -> ProviderSpec:
-    """Pick a provider: explicit name > first with a key > ollama if reachable."""
-    if name:
-        if name not in PROVIDERS:
-            raise AIError(f"unknown provider: {name} (choose from {', '.join(PROVIDERS)})")
-        spec = PROVIDERS[name]
-        if spec.key_name and not ctx.has_key(spec.key_name):
-            raise AIError(f"missing key for {spec.name}: set {spec.key_name} in .apikeys")
-        return spec
-    for spec in PROVIDERS.values():
-        if spec.key_name and ctx.has_key(spec.key_name):
-            return spec
-    raise AIError(
-        "no AI key configured - run `reconforge keys set openai <key>` "
-        "or use --provider ollama with a local Ollama server"
-    )
+# What the provider dropdowns offer. "auto" is first on purpose: it is the
+# default, and it is the only choice that actually reaches the
+# pick-whatever-key-you-have logic in provider_chain().
+PROVIDER_CHOICES = [AUTO, *PROVIDERS]
+
+
+def normalize_provider(name: str | None) -> str | None:
+    """Map a dropdown value onto a provider_chain() name (auto -> None)."""
+    if not name or name.strip().lower() == AUTO:
+        return None
+    return name.strip().lower()
+
+
+def available_providers(ctx: ScanContext) -> list[ProviderSpec]:
+    """Every provider this context can actually authenticate with."""
+    return [spec for spec in PROVIDERS.values()
+            if spec.key_name and ctx.has_key(spec.key_name)]
+
+
+def provider_chain(name: str | None, ctx: ScanContext) -> list[ProviderSpec]:
+    """Providers to try, in order.
+
+    An explicit choice puts that provider first and then every other one that
+    has a key, so one dead or absent key never blocks the rest. "auto" (or
+    None) simply walks the registry in order.
+    """
+    usable = available_providers(ctx)
+    wanted = normalize_provider(name)
+
+    if wanted is None:
+        chain = usable
+    else:
+        if wanted not in PROVIDERS:
+            raise AIError(f"unknown provider: {wanted} (choose from "
+                          f"{', '.join(PROVIDER_CHOICES)})")
+        spec = PROVIDERS[wanted]
+        chain = ([spec] if spec in usable else []) + \
+            [s for s in usable if s is not spec]
+
+    if not chain:
+        raise AIError(
+            "no AI key configured - run `reconforge keys set gemini <key>` "
+            "or use --provider ollama with a local Ollama server"
+        )
+    return chain
+
+
+def complete_chain(chain: list[ProviderSpec], system: str, user: str,
+                   ctx: ScanContext, timeout: int = 120) -> str:
+    """Ask each provider in turn and return the first answer.
+
+    A provider that is unreachable, rejects its key or rate-limits is skipped
+    rather than aborting the call, so a working Gemini key saves the request
+    when OpenAI is down. Only when every one has failed do we raise.
+    """
+    failures: list[str] = []
+    for spec in chain:
+        try:
+            return complete(spec, system, user, ctx, timeout)
+        except AIError as exc:
+            failures.append(f"{spec.label}: {exc}")
+            if spec is not chain[-1]:
+                ctx.log(f"AI: {spec.label} failed, trying the next provider",
+                        "warn")
+    raise AIError("all AI providers failed - " + "; ".join(failures))
 
 
 def complete(spec: ProviderSpec, system: str, user: str, ctx: ScanContext,

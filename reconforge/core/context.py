@@ -49,6 +49,10 @@ class ScanContext:
         redact: bool = False,
         yes: bool = False,
         module_timeout: int = 120,
+        store=None,
+        scope=None,
+        preset: str = "",
+        cancel_token=None,
     ) -> None:
         self.keys = {k: v for k, v in (keys or {}).items() if v}
         self.events = events or EventBus()
@@ -58,6 +62,10 @@ class ScanContext:
         self.redact = redact
         self.yes = yes
         self.module_timeout = module_timeout
+        self.store = store
+        self.scope = scope
+        self.preset = preset
+        self.cancel_token = cancel_token
         self.limiter = TokenBucket(rate=5.0, burst=15)
         self.options: dict[str, Any] = {}
 

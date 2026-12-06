@@ -1,0 +1,4 @@
+name: subdomain-enum
+description: Subdomain discovery only — clean list, no probing beyond DNS.
+profile: passive
+modules: [domain.subdomains, domain.dns, domain.hackertarget, domain.ssl]

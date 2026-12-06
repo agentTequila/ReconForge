@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en" data-theme="matrix">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReconForge</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <div class="brand">[ RECONFORGE ]</div>
+  <div id="health" class="chips">connecting…</div>
+  <label class="theme-label">THEME
+    <select id="theme">
+      <option value="matrix">MATRIX</option>
+      <option value="modern">MODERN</option>
+      <option value="pixel">PIXEL</option>
+    </select>
+  </label>
+</header>
+<main>
+  <section class="panel">
+    <h2>New scan</h2>
+    <label>Targets (one per line — domain, email, phone, person, username, IP)
+      <textarea id="targets" rows="3" placeholder="example.com"></textarea>
+    </label>
+    <label>Preset
+      <select id="preset"><option value="passive">passive</option></select>
+    </label>
+    <label>Scope YAML (optional)
+      <textarea id="scope" rows="3" placeholder="roots: [example.com]"></textarea>
+    </label>
+    <label class="check"><input type="checkbox" id="confirm-active"> I have authorization for active presets</label>
+    <label class="check"><input type="checkbox" id="ai"> Run BYOK AI analysis (auto provider)</label>
+    <button id="launch">[ SCAN ]</button>
+    <button id="cancel" disabled>[ CANCEL ]</button>
+    <p id="job-status" class="dim"></p>
+  </section>
+  <section class="panel grow">
+    <h2>Live output</h2>
+    <pre id="log" aria-live="polite"></pre>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

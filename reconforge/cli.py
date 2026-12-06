@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sys
+import uuid
 from pathlib import Path
 
 import click
@@ -17,6 +18,7 @@ from rich.table import Table
 from rich.text import Text
 
 from reconforge import __version__
+from reconforge.ai.providers import AUTO, PROVIDER_CHOICES
 from reconforge.core import config, registry
 from reconforge.core.verbose import flavor_for
 
@@ -147,61 +149,30 @@ def main(ctx: click.Context, no_banner: bool) -> None:
     """ReconForge - cross-platform OSINT reconnaissance toolkit."""
     ctx.ensure_object(dict)
     ctx.obj["no_banner"] = no_banner
-    if not no_banner and ctx.invoked_subcommand != "keys":
+    # Piped stdout (scripts, --jsonl consumers) never gets the banner.
+    if not no_banner and sys.stdout.isatty() \
+            and ctx.invoked_subcommand != "keys":
         show_banner()
 
 
-@main.command()
-@click.argument("target")
-@click.option("--type", "target_type", type=click.Choice(
-    ["domain", "email", "phone", "person", "username", "ip"]),
-    help="Force target type (auto-detected by default).")
-@click.option("--profile", type=click.Choice(["passive", "active"]),
-    default="passive", show_default=True, help="Scan profile.")
-@click.option("--active", is_flag=True, help="Shorthand for --profile active.")
-@click.option("--modules", "include", help="Comma-separated module ids to run.")
-@click.option("--exclude", help="Comma-separated module ids to skip.")
-@click.option("--output", type=click.Path(file_okay=False, path_type=Path),
-    default=None, help="Output directory root.")
-@click.option("--format", "fmt", default="json,md,html,txt", show_default=True,
-    help="Report formats: json,md,html,txt.")
-@click.option("--ai", "ai_enabled", is_flag=True, help="Run BYOK AI analysis.")
-@click.option("--provider", type=click.Choice(list(
-    ["openai", "anthropic", "gemini", "groq", "mistral", "openrouter", "ollama"])),
-    help="AI provider for --ai (default: first key found).")
-@click.option("--redact", is_flag=True, help="Redact PII before sending to AI.")
-@click.option("--proxy", help="Proxy for all requests, e.g. socks5h://127.0.0.1:9050.")
-@click.option("--no-cache", is_flag=True, help="Disable the response cache.")
-@click.option("-y", "--yes", is_flag=True, help="Skip confirmation prompts.")
-@click.pass_context
-def scan(ctx: click.Context, target: str, target_type: str | None, profile: str,
-         active: bool, include: str | None, exclude: str | None,
-         output: Path | None, fmt: str, ai_enabled: bool, provider: str | None,
-         redact: bool, proxy: str | None, no_cache: bool, yes: bool) -> None:
-    """Scan TARGET (domain, email, phone, person, username, or IP)."""
+def _scan_single(parsed, profile: str, include: str | None, exclude: str | None,
+                 output, fmt: str, ai_enabled: bool, provider, redact: bool,
+                 proxy, no_cache: bool, yes: bool, *, store=None,
+                 scope_policy=None, preset_name: str = "",
+                 preset_modules=None, batch_id: str = "",
+                 quiet: bool = False, jsonl_out: bool = False) -> bool:
+    """Run one parsed target; True when the scan completed."""
     from reconforge.core import engine
     from reconforge.core.cache import ResponseCache
     from reconforge.core.context import ScanContext
     from reconforge.core.events import EventBus
-    from reconforge.core.target import parse_target
     from reconforge.reporting import output_directory, write_all
 
-    if active:
-        profile = "active"
-    if profile == "active":
-        _confirm_active(yes)
-
     keys = config.load_keys()
-    try:
-        parsed = parse_target(target, target_type)
-    except ValueError as exc:
-        raise click.ClickException(str(exc)) from exc
 
-    if config.key_count(keys) == 0 and not ctx.obj.get("warned_keys"):
-        console.print(
-            "[yellow]![/yellow] .apikeys has no keys yet - continuing with "
-            "key-less modules only."
-        )
+    if config.key_count(keys) == 0:
+        click.echo("! .apikeys has no keys yet - continuing with "
+                   "key-less modules only.", err=True)
 
     events = EventBus()
     progress = Progress(
@@ -218,13 +189,18 @@ def scan(ctx: click.Context, target: str, target_type: str | None, profile: str,
 
     def _flush() -> None:
         """Emit every buffered module line at once, above the live bar."""
-        if not buffer:
+        if quiet or not buffer:
             return
         progress.console.print("\n".join(buffer))
         buffer.clear()
 
     def _listener(event):  # noqa: ANN001
         nonlocal task_id
+        if event.type == "recon_event":
+            if jsonl_out:
+                payload = {**event.data["event"], "target": parsed.value}
+                click.echo(json.dumps(payload))
+            return
         if event.type == "scan_started":
             total = int(event.data.get("total_modules") or 0)
             task_id = progress.add_task(flavor_for("scan.start"), total=total)
@@ -261,46 +237,195 @@ def scan(ctx: click.Context, target: str, target_type: str | None, profile: str,
         proxy=proxy,
         redact=redact,
         yes=yes,
+        store=store,
+        scope=scope_policy,
+        preset=preset_name,
     )
-    progress.start()
+    scan_ctx.options["batch_id"] = batch_id
+    if not quiet:
+        progress.start()
     try:
         result = engine.run_scan(
             parsed,
             scan_ctx,
             profile=profile,
-            include_ids=include.split(",") if include else None,
+            include_ids=preset_modules
+            or (include.split(",") if include else None),
             exclude_ids=exclude.split(",") if exclude else None,
         )
     finally:
         _flush()
-        progress.stop()
+        if not quiet:
+            progress.stop()
 
     if ai_enabled:
-        _run_ai(result, scan_ctx, provider, redact)
+        _run_ai(result, scan_ctx, provider, redact, to_stderr=quiet)
 
     directory = output_directory(output, result)
     formats = tuple(f.strip() for f in fmt.split(",") if f.strip())
     files = write_all(result, directory, formats)
-    _print_results(result, files)
+    if not quiet:
+        _print_results(result, files)
+    return True
 
 
-def _run_ai(result, scan_ctx, provider: str | None, redact: bool) -> None:
-    from reconforge.ai import analyze
-    from reconforge.ai.providers import AIError, resolve_provider
+def _open_store(db_path):
+    from reconforge.core.store import EventStore, default_db_path
 
     try:
-        spec = resolve_provider(provider, scan_ctx)
+        return EventStore(Path(db_path) if db_path else default_db_path())
+    except Exception as exc:  # store is additive; never block a scan on it
+        click.echo(f"! event store unavailable: {exc}", err=True)
+        return None
+
+
+@main.command()
+@click.argument("target", required=False)
+@click.option("--type", "target_type", type=click.Choice(
+    ["domain", "email", "phone", "person", "username", "ip"]),
+    help="Force target type (auto-detected by default).")
+@click.option("--profile", type=click.Choice(["passive", "active"]),
+    default="passive", show_default=True, help="Scan profile.")
+@click.option("--active", is_flag=True, help="Shorthand for --profile active.")
+@click.option("--preset", "preset_names", multiple=True,
+              help="Named YAML preset (stackable).")
+@click.option("--scope", "scope_file", type=click.Path(exists=True, dir_okay=False,
+    path_type=Path), help="Scope YAML (roots/blacklist/distances).")
+@click.option("--db", "db_path", type=click.Path(dir_okay=False, path_type=Path),
+              help="Event store SQLite path.")
+@click.option("--jsonl", "jsonl_out", is_flag=True, help="Stream recon events as JSON lines.")
+@click.option("--silent", is_flag=True, help="Suppress human progress/tables.")
+@click.option("--modules", "include", help="Comma-separated module ids to run.")
+@click.option("--exclude", help="Comma-separated module ids to skip.")
+@click.option("--output", type=click.Path(file_okay=False, path_type=Path),
+    default=None, help="Output directory root.")
+@click.option("--format", "fmt", default="json,md,html,txt", show_default=True,
+    help="Report formats: json,md,html,txt.")
+@click.option("--ai", "ai_enabled", is_flag=True, help="Run BYOK AI analysis.")
+@click.option("--provider", type=click.Choice(PROVIDER_CHOICES), default=AUTO,
+    show_default=True,
+    help="AI provider for --ai. 'auto' uses whichever key you have and "
+         "falls back to the next provider if one fails.")
+@click.option("--redact", is_flag=True, help="Redact PII before sending to AI.")
+@click.option("--proxy", help="Proxy for all requests, e.g. socks5h://127.0.0.1:9050.")
+@click.option("--no-cache", is_flag=True, help="Disable the response cache.")
+@click.option("-y", "--yes", is_flag=True, help="Skip confirmation prompts.")
+def scan(target: str | None, target_type: str | None, profile: str,
+         active: bool, preset_names: tuple, scope_file, db_path,
+         jsonl_out: bool, silent: bool, include: str | None,
+         exclude: str | None, output: Path | None, fmt: str,
+         ai_enabled: bool, provider: str | None, redact: bool,
+         proxy: str | None, no_cache: bool, yes: bool) -> None:
+    """Scan TARGET(S): one value, '-' or piped stdin lines (domain, email,
+    phone, person, username, or IP)."""
+    from dataclasses import replace as dc_replace
+
+    from reconforge.core import presets as preset_mod
+    from reconforge.core.scope import ScopePolicy
+    from reconforge.core.target import parse_target
+
+    quiet = silent or jsonl_out
+    resolved = None
+    preset_modules = None
+    preset_name = ""
+    effective_profile = "active" if active else profile
+    if preset_names:
+        try:
+            resolved = preset_mod.resolve_presets(list(preset_names))
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        effective_profile = resolved.profile
+        preset_name = resolved.name
+        if resolved.modules:
+            registry.load_builtin_modules()
+            valid = {m.id for m in registry.all_modules()}
+            preset_modules = [m for m in resolved.modules if m in valid]
+            dropped = [m for m in resolved.modules if m not in valid]
+            if dropped:
+                click.echo(f"! preset modules not found, skipped: "
+                           f"{', '.join(dropped)}", err=True)
+            if exclude:
+                preset_modules = [m for m in preset_modules
+                                  if m not in exclude.split(",")]
+    gated = effective_profile == "active" or any(
+        ScopePolicy.requires_authorization(str(n)) for n in preset_names)
+    if gated:
+        _confirm_active(yes)
+
+    if target and target != "-":
+        raw_values = [target]
+    else:
+        if sys.stdin.isatty():
+            raise click.ClickException(
+                "no target given - pass one or pipe targets on stdin")
+        raw_values = [ln.strip() for ln in sys.stdin.read().splitlines()
+                      if ln.strip() and not ln.strip().startswith("#")]
+    seen: set[str] = set()
+    values = []
+    for v in raw_values:
+        if v not in seen:
+            seen.add(v)
+            values.append(v)
+
+    parsed_targets = []
+    for v in values:
+        try:
+            parsed_targets.append(parse_target(v, target_type))
+        except ValueError as exc:
+            click.echo(f"! skipped {v!r}: {exc}", err=True)
+    if not parsed_targets:
+        raise click.ClickException("no valid target supplied")
+
+    base_policy = ScopePolicy.from_yaml(scope_file) if scope_file else None
+    store = _open_store(db_path)
+    batch_id = uuid.uuid4().hex[:12] if len(parsed_targets) > 1 else ""
+
+    completed = 0
+    for parsed in parsed_targets:
+        policy = base_policy
+        if policy is not None and not policy.roots:
+            root = parsed.value.split("@")[-1] \
+                if parsed.kind == "email" and "@" in parsed.value \
+                else parsed.value
+            policy = dc_replace(policy, roots=(root,))
+        try:
+            done = _scan_single(
+                parsed, effective_profile, include, exclude, output, fmt,
+                ai_enabled, provider, redact, proxy, no_cache, yes,
+                store=store, scope_policy=policy,
+                preset_name=preset_name or effective_profile,
+                preset_modules=preset_modules, batch_id=batch_id,
+                quiet=quiet, jsonl_out=jsonl_out)
+        except Exception as exc:  # one bad target must not kill the batch
+            click.echo(f"! scan failed for {parsed.value}: {exc}", err=True)
+            done = False
+        if done:
+            completed += 1
+    if store is not None:
+        store.close()
+    if completed == 0:
+        raise click.ClickException("every target failed")
+
+
+def _run_ai(result, scan_ctx, provider: str | None, redact: bool,
+            to_stderr: bool = False) -> None:
+    from reconforge.ai import analyze
+    from reconforge.ai.providers import AIError, provider_chain
+
+    out = Console(stderr=True) if to_stderr else console
+    try:
+        chain = provider_chain(provider, scan_ctx)
         scan_ctx.redact = redact
         insights = analyze.run_ai(
             {"summarize": True, "correlate": True, "suggest": True},
-            spec, scan_ctx, result,
+            chain, scan_ctx, result,
         )
         result.ai = insights
         for title, body in insights.items():
-            console.print(Panel(body, title=f"[bold]AI: {title}[/]",
-                                border_style="blue"))
+            out.print(Panel(body, title=f"[bold]AI: {title}[/]",
+                            border_style="blue"))
     except AIError as exc:
-        console.print(f"[yellow]AI skipped:[/] {exc}")
+        out.print(f"[yellow]AI skipped:[/] {exc}")
 
 
 @main.command()
@@ -408,13 +533,15 @@ def platforms(target: str | None, kind: str | None) -> None:
 @click.argument("question")
 @click.option("--scan", "scan_dir", type=click.Path(exists=True, file_okay=False,
     path_type=Path), required=True, help="Directory containing full_results.json.")
-@click.option("--provider", type=click.Choice(
-    ["openai", "anthropic", "gemini", "groq", "mistral", "openrouter", "ollama"]))
+@click.option("--provider", type=click.Choice(PROVIDER_CHOICES), default=AUTO,
+    show_default=True,
+    help="AI provider. 'auto' uses whichever key you have and falls back "
+         "to the next provider if one fails.")
 @click.option("--redact", is_flag=True, help="Redact PII before sending to AI.")
 def ai(question: str, scan_dir: Path, provider: str | None, redact: bool) -> None:
     """Ask a natural-language question about a previous scan."""
     from reconforge.ai import analyze
-    from reconforge.ai.providers import AIError, resolve_provider
+    from reconforge.ai.providers import AIError, provider_chain
     from reconforge.core.context import ScanContext
     from reconforge.core.engine import ScanResult
     from reconforge.core.target import Target
@@ -442,11 +569,226 @@ def ai(question: str, scan_dir: Path, provider: str | None, redact: bool) -> Non
 
     scan_ctx = ScanContext(keys=config.load_keys(), redact=redact)
     try:
-        spec = resolve_provider(provider, scan_ctx)
-        answer = analyze.ask(spec, scan_ctx, result, question, redact)
+        chain = provider_chain(provider, scan_ctx)
+        answer = analyze.ask(chain, scan_ctx, result, question, redact)
     except AIError as exc:
         raise click.ClickException(str(exc)) from exc
     console.print(Panel(answer, title=f"AI answer: {question}", border_style="blue"))
+
+
+@main.command()
+@click.option("--json", "json_output", is_flag=True, help="Machine-readable JSON.")
+def doctor(json_output: bool) -> None:
+    """Check external tool detection and Python environment."""
+    from reconforge.core.tools import doctor_report
+
+    report = doctor_report()
+    if json_output:
+        click.echo(json.dumps(report, indent=2))
+        return
+    table = Table(title="ReconForge doctor")
+    table.add_column("Tool", style="cyan")
+    table.add_column("Status")
+    table.add_column("Version")
+    table.add_column("Install", overflow="fold")
+    for name in sorted(report["tools"]):
+        t = report["tools"][name]
+        table.add_row(name,
+                      "[green]found[/]" if t["found"] else "[yellow]missing[/]",
+                      t["version"] or "-", t["install_cmd"] if not t["found"] else "")
+    console.print(table)
+    console.print(f"[dim]python {report['python']} · missing: "
+                  f"{', '.join(report['missing']) or 'none'}[/]")
+
+
+@main.group()
+def tools() -> None:
+    """Inspect external recon tools."""
+    pass
+
+
+@tools.command("list")
+def tools_list() -> None:
+    """List every registered external tool."""
+    from reconforge.core.tools import TOOLS
+
+    table = Table(title="External tools")
+    table.add_column("Tool", style="cyan")
+    table.add_column("Purpose", overflow="fold")
+    table.add_column("Install", overflow="fold")
+    for name in sorted(TOOLS):
+        spec = TOOLS[name]
+        table.add_row(name, spec.purpose, spec.install_cmd)
+    console.print(table)
+
+
+@tools.command("check")
+@click.argument("names", nargs=-1)
+def tools_check(names: tuple) -> None:
+    """Check whether named tools (default: all) are on PATH."""
+    from reconforge.core.tools import TOOLS, detect
+
+    wanted = list(names) or sorted(TOOLS)
+    table = Table(title="Tool check")
+    table.add_column("Tool", style="cyan")
+    table.add_column("Status")
+    table.add_column("Version")
+    table.add_column("Install", overflow="fold")
+    for name in wanted:
+        t = detect(name)
+        table.add_row(name,
+                      "[green]found[/]" if t.found else "[yellow]missing[/]",
+                      t.version or "-", t.install_cmd if not t.found else "")
+    console.print(table)
+
+
+@main.group()
+def presets() -> None:
+    """Inspect YAML scan presets."""
+    pass
+
+
+@presets.command("list")
+def presets_list() -> None:
+    """List built-in and user presets."""
+    from reconforge.core.presets import builtin_preset_names, user_preset_dir
+
+    table = Table(title="Presets")
+    table.add_column("Name", style="cyan")
+    table.add_column("Source")
+    for name in builtin_preset_names():
+        table.add_row(name, "built-in")
+    user_dir = user_preset_dir()
+    if user_dir.exists():
+        for p in sorted(user_dir.glob("*.yml")):
+            table.add_row(p.stem, "user")
+    console.print(table)
+
+
+@presets.command("show")
+@click.argument("name")
+def presets_show(name: str) -> None:
+    """Show one preset's resolved fields."""
+    from reconforge.core.presets import load_preset
+
+    try:
+        p = load_preset(name)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    console.print(Panel.fit(
+        f"[bold]{p.name}[/bold] — {p.description}\n"
+        f"profile: {p.profile}\n"
+        f"modules: {', '.join(p.modules) or '(all for profile)'}\n"
+        f"exclude: {', '.join(p.exclude) or '-'}\n"
+        f"config: {p.config or '{}'}",
+        title="Preset", border_style="cyan"))
+
+
+@main.command()
+@click.argument("target_value")
+@click.option("--db", "db_path", type=click.Path(dir_okay=False, path_type=Path),
+              help="Event store SQLite path.")
+def history(target_value: str, db_path) -> None:
+    """List past scans of a target from the event store."""
+    store = _open_store(db_path)
+    if store is None:
+        raise click.ClickException("event store unavailable")
+    try:
+        rows = [(r, len(store.scan_event_ids(r["id"])))
+                for r in store.list_scans(target_value)]
+    finally:
+        store.close()
+    if not rows:
+        console.print(f"[yellow]![/yellow] no scans recorded for {target_value}")
+        return
+    table = Table(title=f"Scan history — {target_value}")
+    table.add_column("ID", style="cyan")
+    table.add_column("Preset")
+    table.add_column("Status")
+    table.add_column("Started")
+    table.add_column("Events")
+    for r, count in rows:
+        table.add_row(str(r["id"]), r["preset"] or "-", r["status"],
+                      r["started_at"][:19].replace("T", " "), str(count))
+    console.print(table)
+
+
+@main.command()
+@click.argument("target_value")
+@click.option("--db", "db_path", type=click.Path(dir_okay=False, path_type=Path),
+              help="Event store SQLite path.")
+@click.option("--json", "json_output", is_flag=True, help="Machine-readable JSON.")
+def diff(target_value: str, db_path, json_output: bool) -> None:
+    """Diff the latest two finished scans of a target."""
+    store = _open_store(db_path)
+    if store is None:
+        raise click.ClickException("event store unavailable")
+    try:
+        finished = [r for r in reversed(store.list_scans(target_value))
+                    if r["status"] == "finished"]
+        if len(finished) < 2:
+            raise click.ClickException(
+                "need at least two finished scans to diff")
+        older, newer = finished[-2], finished[-1]
+        result = store.diff(older["id"], newer["id"])
+    finally:
+        store.close()
+    if json_output:
+        click.echo(json.dumps(result, indent=2))
+        return
+    for bucket in ("new", "returning", "removed", "still"):
+        rows = result[bucket]
+        console.print(f"[bold]{bucket}[/bold] ({len(rows)})")
+        for row in rows[:50]:
+            console.print(f"  {row['type']:<16} {row['data']}")
+
+
+@main.command()
+@click.argument("shell", type=click.Choice(["bash", "zsh", "fish"]))
+def completions(shell: str) -> None:
+    """Print shell completions (source this in your shell rc)."""
+    from click.shell_completion import get_completion_class
+
+    comp_cls = get_completion_class(shell)
+    click.echo(comp_cls(main, {}, "reconforge",
+                        "_RECONFORGE_COMPLETE").source())
+
+
+@main.command()
+@click.option("--host", default="127.0.0.1", show_default=True,
+              help="Bind address (loopback by default).")
+@click.option("--port", type=int, default=8765, show_default=True, help="Port.")
+@click.option("--token", default="", help="Launch token (generated when omitted).")
+@click.option("--db", "db_path", type=click.Path(dir_okay=False, path_type=Path),
+              help="Event store SQLite path.")
+@click.option("--no-browser", is_flag=True, help="Do not open the browser.")
+def web(host: str, port: int, token: str, db_path, no_browser: bool) -> None:
+    """Start the local Web GUI server (background scan jobs + live view)."""
+    import secrets as _secrets
+    import threading
+    import webbrowser
+
+    loopback = host in ("127.0.0.1", "localhost", "::1")
+    if not loopback and not token:
+        raise click.ClickException(
+            "refusing non-loopback bind without --token")
+    try:
+        import uvicorn
+
+        from reconforge.web.app import create_app
+    except ImportError as exc:
+        raise click.ClickException(
+            "web console needs the 'web' extra: pipx install "
+            "'reconforge[web]' or pip install '.[web]'") from exc
+    token = token or _secrets.token_urlsafe(24)
+    app = create_app(db_path=db_path, token=token)
+    shown_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+    url = f"http://{shown_host}:{port}/#t={token}"
+    console.print(f"[green]+[/green] ReconForge web console: {url}")
+    console.print("[dim]token required for API calls · Ctrl+C stops the server[/]")
+    if not no_browser:
+        threading.Timer(0.8, webbrowser.open, args=(url,)).start()
+    uvicorn.run(app, host=host, port=port, log_level="warning")
 
 
 if __name__ == "__main__":

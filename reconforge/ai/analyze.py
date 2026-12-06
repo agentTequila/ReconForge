@@ -7,7 +7,7 @@ import json
 import re
 from typing import Any
 
-from reconforge.ai.providers import ProviderSpec, complete
+from reconforge.ai.providers import ProviderSpec, complete_chain
 from reconforge.core.context import ScanContext
 from reconforge.core.engine import ScanResult
 
@@ -54,13 +54,18 @@ def scan_digest(result: ScanResult, redact_pii: bool = False) -> str:
     return redact(text) if redact_pii else text
 
 
-def _run(spec: ProviderSpec, ctx: ScanContext, task: str, result: ScanResult,
-         redact_pii: bool) -> str:
+def _as_chain(spec: ProviderSpec | list[ProviderSpec]) -> list[ProviderSpec]:
+    """Accept either one provider or an ordered fallback chain."""
+    return list(spec) if isinstance(spec, (list, tuple)) else [spec]
+
+
+def _run(spec: ProviderSpec | list[ProviderSpec], ctx: ScanContext, task: str,
+         result: ScanResult, redact_pii: bool) -> str:
     user = f"TASK: {task}\n\nSCAN RESULTS JSON:\n{scan_digest(result, redact_pii)}"
-    return complete(spec, SYSTEM, user, ctx)
+    return complete_chain(_as_chain(spec), SYSTEM, user, ctx)
 
 
-def summarize(spec: ProviderSpec, ctx: ScanContext, result: ScanResult,
+def summarize(spec: ProviderSpec | list[ProviderSpec], ctx: ScanContext, result: ScanResult,
               redact_pii: bool = False) -> str:
     return _run(
         spec, ctx,
@@ -70,7 +75,7 @@ def summarize(spec: ProviderSpec, ctx: ScanContext, result: ScanResult,
     )
 
 
-def correlate(spec: ProviderSpec, ctx: ScanContext, result: ScanResult,
+def correlate(spec: ProviderSpec | list[ProviderSpec], ctx: ScanContext, result: ScanResult,
               redact_pii: bool = False) -> str:
     return _run(
         spec, ctx,
@@ -81,16 +86,16 @@ def correlate(spec: ProviderSpec, ctx: ScanContext, result: ScanResult,
     )
 
 
-def ask(spec: ProviderSpec, ctx: ScanContext, result: ScanResult, question: str,
-        redact_pii: bool = False) -> str:
+def ask(spec: ProviderSpec | list[ProviderSpec], ctx: ScanContext,
+        result: ScanResult, question: str, redact_pii: bool = False) -> str:
     user = (
         f"QUESTION: {question}\n\nSCAN RESULTS JSON:\n"
         f"{scan_digest(result, redact_pii)}\n\nAnswer the question using only this data."
     )
-    return complete(spec, SYSTEM, user, ctx)
+    return complete_chain(_as_chain(spec), SYSTEM, user, ctx)
 
 
-def suggest(spec: ProviderSpec, ctx: ScanContext, result: ScanResult,
+def suggest(spec: ProviderSpec | list[ProviderSpec], ctx: ScanContext, result: ScanResult,
             redact_pii: bool = False) -> str:
     return _run(
         spec, ctx,
@@ -100,7 +105,7 @@ def suggest(spec: ProviderSpec, ctx: ScanContext, result: ScanResult,
     )
 
 
-def run_ai(actions: dict[str, Any], spec: ProviderSpec, ctx: ScanContext,
+def run_ai(actions: dict[str, Any], spec: ProviderSpec | list[ProviderSpec], ctx: ScanContext,
            result: ScanResult) -> dict[str, str]:
     """Run the enabled AI actions; returns {title: text} for the report."""
     out: dict[str, str] = {}

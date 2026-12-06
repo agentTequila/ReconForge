@@ -1,0 +1,4 @@
+name: active
+description: Active modules that send traffic to the target. Needs authorization.
+profile: active
+modules: []

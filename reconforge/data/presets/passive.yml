@@ -1,0 +1,4 @@
+name: passive
+description: Key-less, zero-traffic recon. The daily driver.
+profile: passive
+modules: []

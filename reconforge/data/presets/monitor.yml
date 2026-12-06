@@ -1,0 +1,4 @@
+name: monitor
+description: Passive preset tuned for scheduled re-runs and diffing.
+profile: passive
+modules: []
