@@ -13,7 +13,13 @@ $py = Join-Path $root ".venv\Scripts\python.exe"
 if (-not (Test-Path $py)) { throw "venv python not found: $py" }
 
 Write-Host "[build] installing pyinstaller"
+# Same stderr-promotion trap as the PyInstaller calls below: pip writes
+# notices to stderr, which "Stop" turns into a terminating NativeCommandError.
+$ErrorActionPreference = "Continue"
 & $py -m pip install --quiet pyinstaller
+$pipExit = $LASTEXITCODE
+$ErrorActionPreference = "Stop"
+if ($pipExit -ne 0) { throw "pip install pyinstaller failed" }
 
 foreach ($spec in "packaging\reconforge-gui.spec", "packaging\reconforge-cli.spec") {
     Write-Host "[build] $spec"

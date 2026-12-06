@@ -47,7 +47,7 @@ def create_app(db_path=None, token: str = "", key_dir=None,
     db = Path(db_path) if db_path else default_db_path()
     key_directory = Path(key_dir) if key_dir else None
     manager = JobManager(max_workers=1)
-    app = FastAPI(title="ReconForge", version="0.2.2")
+    app = FastAPI(title="ReconForge", version="0.3.0")
     app.state.jobs = manager
     app.state.token = token
 

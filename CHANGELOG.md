@@ -3,7 +3,10 @@
 All notable changes to ReconForge, newest first, in
 [Keep a Changelog](https://keepachangelog.com/) format.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-06
+
+The event-store foundation, a local web console, and the three-theme GUI
+in one release.
 
 ### Added
 - **An event store under every scan.** Results now land in a SQLite database
@@ -29,12 +32,7 @@ All notable changes to ReconForge, newest first, in
   Install it with `pipx install "reconforge[web]"`. Keys set through the
   web UI are write-only: the API returns configured/not-set, never values.
 
-## [0.2.2] - 2026-10-17
-
-Three themes now, plus the machinery that swaps them. This release also fixes a
-toolbar that had stopped fitting its own contents.
-
-### Added
+### Added (themes)
 - **Three color themes, chosen from a new THEME dropdown in the toolbar.**
   MATRIX is the phosphor-green terminal that shipped in 0.2.0. MODERN drops the
   terminal framing for rounded corners and a sans-serif face, so it reads like
